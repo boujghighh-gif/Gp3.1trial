@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <!-- Prevents pinch zooming on phones -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Attractor AR Particle Controller</title>
+    <style>
+        body, html {
+            margin: 0; padding: 0; width: 100vw; height: 100vh; overflow: hidden;
+            background-color: #050505; color: white; font-family: monospace;
+        }
+
+        /* Video feed fits behind everything as the background */
+        #input-video {
+            position: absolute; width: 100%; height: 100%; object-fit: cover; z-index: 1;
+            transform: scaleX(-1); /* mirrors camera for a natural feeling */
+        }
+        
+        /* 3D scene sits on top of video, made transparent in JS */
+        #three-canvas {
+            position: absolute; width: 100%; height: 100%; top: 0; left: 0; z-index: 2; pointer-events: none;
+        }
+
+        /* Loading Screen UI Overlay */
+        #ui-overlay {
+            position: absolute; z-index: 10; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.85); display: flex; flex-direction: column; align-items: center; 
+            justify-content: center; backdrop-filter: blur(8px); transition: opacity 0.5s ease;
+        }
+        
+        button {
+            padding: 15px 30px; font-size: 1.2rem; background: transparent; color: #fff;
+            border: 2px solid #fff; border-radius: 30px; cursor: pointer; text-transform: uppercase;
+            letter-spacing: 2px;
+        }
+        button:hover { background: #fff; color: #000; }
+
+        .hint {
+            position: absolute; bottom: 30px; text-align: center; font-size: 0.9rem;
+            color: rgba(255, 255, 255, 0.7); pointer-events: none; z-index: 5; left: 10px; right: 10px;
+        }
+
+        #metrics { position: absolute; top: 20px; left: 20px; z-index: 5; }
+    </style>
+</head>
+<body>
+
+    <!-- Camera stream behind -->
+    <video id="input-video" playsinline></video>
+    <canvas id="three-canvas"></canvas>
+
+    <!-- Information Layer -->
+    <div class="hint">Expand both hands to scale attractor. Pinch to contract.</div>
+    <div id="metrics">Attractor Tension: <span id="val">0.0</span></div>
+
+    <!-- UI Overlay Start Gate -->
+    <div id="ui-overlay">
+        <h2>Interactive Particle Field</h2>
+        <p style="margin-bottom:30px; text-align:center; padding:10px;">Grant camera permissions when prompted.</p>
+        <button id="start-btn">Activate Visuals</button>
+    </div>
+
+    <!-- CHANGE THIS URL: Put the link to your chosen background song right here -->
+    <audio id="bg-audio" src="https://cdn.pixabay.com/download/audio/2023/11/17/audio_dc3b4f6baf.mp3" loop crossorigin="anonymous"></audio>
+
+    <!-- Library Loaders -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+    <script>
+        /**
+         * 1. Audio and Init Config 
+         **/
+        const startBtn = document.getElementById('start-btn');
+        const uiOverlay = document.getElementById('ui-overlay');
+        const audioInput = document.getElementById('bg-audio');
+        
+        // Variable controlling target 3D swarm size depending on fingers!
+        let targetScale = 1.0; 
+        let currentScale = 1.0;
+        
+        startBtn.addEventListener('click', () => {
+            uiOverlay.style.opacity = '0';
+            setTimeout(() => uiOverlay.style.display = 'none', 500);
+            
+            // Web policies block autoplay until users interact with DOM (a button tap!). Let's run audio now.
+            audioInput.play().catch(e => console.log("Audio skipped or unavail.", e));
+
+            // Boot MediaPipe!
+            startHandTracking();
+        });
+
+
+        /**
+         * 2. ThreeJS Environment 
+         **/
+        const canvas = document.getElementById('three-canvas');
+        
+        // Init WebGL setup
+        const renderer = new THREE.WebGLRenderer({ canvas: canvas, alpha: true, antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        
+        const scene = new THREE.Scene();
+        // Camera positioned back from (0,0,0) center
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.z = 25; 
+        
+        // Let's create Thomas' Attractor points just like the image for ultimate visual swag!
+        // Generating mathematical structure as the raw particles.
+        const particleCount = 45000;
+        const positions = new Float32Array(particleCount * 3);
+        const colors = new Float32Array(particleCount * 3);
+        const geometry = new THREE.BufferGeometry();
+        
+        // Sim variables (Math constants typical to this specific mathematical strange attractor shape)
+        let b = 0.19, dt = 0.08, x = 0.1, y = 0.1, z = 0.1;
+        
+        let colorTheme = new THREE.Color();
+        for(let i = 0; i < particleCount; i++) {
+            let dx = Math.sin(y) - b * x;
+            let dy = Math.sin(z) - b * y;
+            let dz = Math.sin(x) - b * z;
+            
+            x += dx * dt; 
+            y += dy * dt; 
+            z += dz * dt;
+            
+            positions[i*3] = x * 3; // spreading scale of equations across axes
+            positions[i*3+1] = y * 3;
+            positions[i*3+2] = z * 3;
+
+            // Generate neon colors matching position depths!
+            colorTheme.setHSL((i / particleCount) * 0.8 + 0.5, 0.9, 0.5); 
+            colors[i*3] = colorTheme.r; colors[i*3+1] = colorTheme.g; colors[i*3+2] = colorTheme.b;
+        }
+        
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        
+        const material = new THREE.PointsMaterial({
+            size: 0.06, vertexColors: true, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending
+        });
+        
+        const particleSystem = new THREE.Points(geometry, material);
+        scene.add(particleSystem);
+        
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        const timeClock = new THREE.Clock();
+
+        function animateRenderLoop() {
+            requestAnimationFrame(animateRenderLoop);
+
+            // Interpolate toward the camera-controlled hands tracking
+            currentScale = THREE.MathUtils.lerp(currentScale, targetScale, 0.08); // Ease
+            particleSystem.scale.set(currentScale, currentScale, currentScale);
+
+            // Subtly rotate the attraction object constantly
+            const el = timeClock.getElapsedTime();
+            particleSystem.rotation.y = el * 0.3;
+            particleSystem.rotation.z = Math.sin(el*0.2) * 0.2;
+
+            document.getElementById('val').innerText = currentScale.toFixed(2);
+            renderer.render(scene, camera);
+        }
+        animateRenderLoop();
+
+
+        /**
+         * 3. MediaPipe & Device Tracking Config
+         **/
+        function startHandTracking() {
+            const videoElement = document.getElementById('input-video');
+            const hands = new Hands({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+            });
+
+            // Adjust values if you're hitting performance barriers on low-end devices 
+            hands.setOptions({
+                maxNumHands: 2, 
+                modelComplexity: 1, 
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+
+            // On incoming successful detection array!
+            hands.onResults((results) => {
+                let currentFrameDist = 0;
+                
+                // Behavior A: Detecting distance mapping between two separate hands outstretch.
+                if (results.multiHandLandmarks && results.multiHandLandmarks.length === 2) {
+                    const tipRightHand = results.multiHandLandmarks[0][8]; // index tip left
+                    const tipLeftHand  = results.multiHandLandmarks[1][8]; // index tip right
+
+                    // Calculate X Y distances across webcam field of view coordinate mappings (which scale 0 to 1 limit.)
+                    currentFrameDist = Math.hypot(
+                        tipRightHand.x - tipLeftHand.x,
+                        tipRightHand.y - tipLeftHand.y
+                    );
+                    
+                    // Maps tracking coordinates into visual geometry bounds limit. Min multiplier mapping...
+                    targetScale = 0.5 + (currentFrameDist * 8.0);
+                } 
+                // Behavior B: Using a pinch mechanic locally for phones holding screens with opposite hands out stretch blocked!
+                else if (results.multiHandLandmarks && results.multiHandLandmarks.length === 1) {
+                    const thumbPos = results.multiHandLandmarks[0][4]; // Hand Joint (Thumb) 
+                    const indexPos = results.multiHandLandmarks[0][8]; // Hand Joint (Index tip)
+
+                    currentFrameDist = Math.hypot(
+                        thumbPos.x - indexPos.x,
+                        thumbPos.y - indexPos.y
+                    );
+                    
+                    // Short distances cause major math multipliers for scaling to pinch feel properly scaled mapping.
+                    targetScale = 0.5 + (currentFrameDist * 12.0);
+                }
+                // When you put hands down completely (lost lock return system gently toward idle sizing values back)!
+                else {
+                    targetScale = 1.0; 
+                }
+
+                // Protect crazy large mathematical bursts. Limit cap variables gracefully...
+                if(targetScale > 6) targetScale = 6; 
+                if(targetScale < 0.2) targetScale = 0.2;
+            });
+
+            // Engage physical capture pipe streams. Front Cam / 'user'. (environment points backside layout out)!
+            const cameraHelper = new Camera(videoElement, {
+                onFrame: async () => { await hands.send({ image: videoElement }); },
+                width: 1280, height: 720, facingMode: "user" 
+            });
+
+            cameraHelper.start();
+        }
+    </script>
+</body>
+</html>
